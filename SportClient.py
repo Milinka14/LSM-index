@@ -1,6 +1,5 @@
 import os
 import json
-import hashlib
 import re
 from datetime import datetime
 
@@ -10,10 +9,8 @@ from dkg import DKG
 from dkg.providers import NodeHTTPProvider, BlockchainProvider
 from openai import OpenAI
 
-# Load environment variables
 load_dotenv()
 
-# Initialize OpenAI client
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 
@@ -30,29 +27,32 @@ class BasketballKnowledgeAgent:
             )
         )
         print("Basketball Knowledge Agent initialized")
-        # Define our knowledge structure for SPARQL generation
-        self.structure_info = """
-        Our basketball knowledge uses schema.org vocabulary with this structure:
-        - Root type: SportsEvent
-        - Properties: name, startDate, sport (always "Basketball")
-        - competitor: array of SportsTeam objects
-          - Each team has: name and athlete (array of Person objects)
-        - Each athlete has: name and statistic (array of PropertyValue objects)
-          - Statistic properties: name (e.g., "points", "rebounds") and value (number)
-        - Result: game outcome description
-        - All entities should have unique @id properties using our identifier patterns
-        """
 
-        # Identifier patterns
-        self.id_patterns = {
-            "player": "player:{normalized_name}",
-            "team": "team:{normalized_name}",
-            "event": "event:{date}:{team1}vs{team2}"
-        }
+        # Define our knowledge structure
+        self.structure_info = """
+        We use three distinct schema.org types:
+        1. SportsEvent: For basketball games/matches
+        2. Person: For players
+        3. SportsTeam: For teams
+
+        Each type has its own structure:
+
+        === SportsEvent (Game/Match) ===
+        - Properties: name, startDate, sport, homeTeam, awayTeam, result
+        - Identifier: event:{date}:{home_team}vs{away_team}
+
+        === Person (Player) ===
+        - Properties: name, affiliation (team), statistic
+        - Identifier: player:{normalized_name}
+
+        === SportsTeam ===
+        - Properties: name, athlete (players)
+        - Identifier: team:{normalized_name}
+        """
 
     def process_user_input(self, user_input):
         """Handle all user interactions with focus on basketball"""
-        # First try DKG knowledge graph for basketball info
+        # First try DKG knowledge graph
         dkg_result = self.query_dkg(user_input)
         if dkg_result and len(dkg_result) > 0:
             return {
@@ -61,10 +61,10 @@ class BasketballKnowledgeAgent:
                 "action": "retrieved"
             }
 
-        # If no results in DKG, generate basketball knowledge with AI
+        # If no results, generate knowledge with AI
         structured_data = self.generate_structured_data(user_input)
 
-        # Add unique identifiers to all entities
+        # Add unique identifiers
         structured_data = self.add_identifiers(structured_data)
 
         ual = self.store_knowledge(structured_data)
@@ -78,7 +78,7 @@ class BasketballKnowledgeAgent:
     def query_dkg(self, user_input):
         """Search DKG for relevant basketball knowledge"""
         try:
-            # Generate basketball-specific SPARQL with structure awareness
+            # Generate SPARQL with awareness of multiple types
             sparql = client.chat.completions.create(
                 model="gpt-4-turbo",
                 messages=[
@@ -88,45 +88,56 @@ class BasketballKnowledgeAgent:
                         Generate SPARQL queries for basketball knowledge using schema.org vocabulary.
                         {self.structure_info}
 
+                        We have three entity types:
+                        1. SportsEvent (games/matches)
+                        2. Person (players)
+                        3. SportsTeam (teams)
+
                         Important guidelines:
                         1. Use PREFIX schema: <https://schema.org/>
-                        2. Always filter for basketball: FILTER (CONTAINS(LCASE(?sport), "basketball"))
-                        3. Structure queries to match our data model:
-                           - Query for SportsEvent -> competitor (SportsTeam) -> athlete (Person) -> statistic
-                        4. Handle these basketball query types:
-                           - Player stats: SELECT ?player ?playerId ?statName ?statValue ?date
-                           - Team results: SELECT ?team ?teamId ?result ?date
-                           - Game details: SELECT ?event ?eventId ?date ?homeTeam ?awayTeam ?result
-                        5. For player names, use FILTER regex for partial matches
-                        6. Limit results to 10 with ORDER BY DESC(?date)
-                        7. Use OPTIONAL for statistics to handle queries without stats
-                        8. Return ONLY the SPARQL query without any additional text.
+                        2. Determine query type based on user input:
+                           - Game queries: ?event a schema:SportsEvent
+                           - Player queries: ?player a schema:Person
+                           - Team queries: ?team a schema:SportsTeam
+                        3. Use FILTER (CONTAINS(LCASE(?sport), "basketball")) for games
+                        4. For player names, use FILTER regex for partial matches
+                        5. Limit results to 10 with ORDER BY DESC(?date) for events
+                        6. Return ONLY the SPARQL query without any additional text.
 
                         Example SPARQL Queries:
 
-                        Example 1: Get all statistics for all players
+                        Example 1: Get player statistics
                         PREFIX schema: <https://schema.org/>
                         SELECT ?player ?statName ?statValue WHERE {{
-                          ?player schema:statistic ?stat .
-                          ?stat schema:name ?statName .
-                          ?stat schema:value ?statValue .
-                        }}
-
-                        Example 2: Find players with more than 30 points
-                        PREFIX schema: <https://schema.org/>
-                        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
-                        SELECT DISTINCT ?playerName ?points
-                        WHERE {{
                           ?player a schema:Person ;
-                                  schema:name ?playerName ;
                                   schema:statistic ?stat .
-                          ?stat schema:name "points" ;
-                                schema:value ?pointsLiteral .
-                          BIND(xsd:integer(?pointsLiteral) AS ?points)
-                          FILTER(?points > 30)
+                          ?stat schema:name ?statName ;
+                                schema:value ?statValue .
+                          FILTER(CONTAINS(LCASE(?player), "lebron"))
                         }}
 
-                        Use these patterns as inspiration for your queries.
+                        Example 2: Get game details
+                        PREFIX schema: <https://schema.org/>
+                        SELECT ?event ?date ?homeTeam ?awayTeam ?result
+                        WHERE {{
+                          ?event a schema:SportsEvent ;
+                                 schema:startDate ?date ;
+                                 schema:homeTeam ?homeTeam ;
+                                 schema:awayTeam ?awayTeam ;
+                                 schema:result ?result .
+                          FILTER(CONTAINS(LCASE(?sport), "basketball"))
+                          FILTER(xsd:date(?date) = "2023-05-02"^^xsd:date)
+                        }}
+
+                        Example 3: Get team roster
+                        PREFIX schema: <https://schema.org/>
+                        SELECT ?team ?player
+                        WHERE {{
+                          ?team a schema:SportsTeam ;
+                                schema:name "Los Angeles Lakers" ;
+                                schema:athlete ?player .
+                          ?player a schema:Person .
+                        }}
                         """
                     },
                     {
@@ -145,7 +156,7 @@ class BasketballKnowledgeAgent:
             return None
 
     def generate_structured_data(self, user_input):
-        """Convert natural language to structured basketball JSON-LD"""
+        """Convert natural language to structured JSON-LD"""
         try:
             response = client.chat.completions.create(
                 model="gpt-4-turbo",
@@ -153,109 +164,94 @@ class BasketballKnowledgeAgent:
                     {
                         "role": "system",
                         "content": f"""
-                        Create JSON-LD for basketball knowledge using schema.org vocabulary.
-                        {self.structure_info}
+                        Create basketball knowledge in JSON-LD using schema.org. Choose the most appropriate type:
 
-                        Important rules for identifiers:
-                        1. For players: Use "player:'normalized_name'" (e.g., "player:lebron_james")
-                        2. For teams: Use "team:'normalized_name'" (e.g., "team:los_angeles_lakers")
-                        3. For events: Use "event:'date':'team1'vs'team2'" (e.g., "event:2023-05-02:lakers_vs_warriors")
+                        1. For player information: use type "Person"
+                        2. For team information: use type "SportsTeam"
+                        3. For game events: use type "SportsEvent"
 
-                        Flexible structures based on query type:
+                        Identifier rules:
+                        - Players: "player:{{normalized_name}}" (e.g., "player:lebron_james")
+                        - Teams: "team:{{normalized_name}}" (e.g., "team:los_angeles_lakers")
+                        - Events: "event:{{date}}:{{home_team}}_vs_{{away_team}}" (e.g., "event:2023-05-02:lakers_vs_warriors")
 
-                        1. For player statistics (Where asked something about player) (e.g., "LeBron James stats"):
-                           {{
-                             "@context": "https://schema.org",
-                             "@type": "SportsEvent",
-                             "name": "Career Statistics: {{player_name}}",
-                             "startDate": "{{debut_year}}-01-01",
-                             "sport": "Basketball",
-                             "competitor": [
-                               {{
-                                 "@type": "SportsTeam",
-                                 "@id": "team:{{normalized_team_name}}",
-                                 "name": "{{current_team}}",
-                                 "athlete": [
-                                   {{
-                                     "@type": "Person",
-                                     "@id": "player:{{normalized_player_name}}",
-                                     "name": "{{player_name}}",
-                                     "statistic": [
-                                       {{"@type": "PropertyValue", "name": "points", "value": number}},
-                                       {{"@type": "PropertyValue", "name": "rebounds", "value": number}},
-                                       {{"@type": "PropertyValue", "name": "assists", "value": number}},
-                                       // Other stats
-                                     ]
-                                   }}
-                                 ]
-                               }}
-                             ]
-                           }}
+                        === Player (Person) ===
+                        {{
+                          "@context": "https://schema.org",
+                          "@type": "Person",
+                          "@id": "player:lebron_james",
+                          "name": "LeBron James",
+                          "affiliation": {{
+                            "@id": "team:los_angeles_lakers",
+                            "name": "Los Angeles Lakers"
+                          }},
+                          "statistic": [
+                            {{
+                              "@type": "PropertyValue",
+                              "name": "points",
+                              "value": 27.1
+                            }},
+                            {{
+                              "@type": "PropertyValue",
+                              "name": "rebounds",
+                              "value": 7.5
+                            }}
+                          ]
+                        }}
 
-                        2. For game results (When asked something about the game result)(e.g., "Lakers vs Warriors 2023"):
-                           {{
-                             "@context": "https://schema.org",
-                             "@type": "SportsEvent",
-                             "@id": "event:{{date}}:{{normalized_team1}}_vs_{{normalized_team2}}",
-                             "name": "{{team1}} vs {{team2}}",
-                             "startDate": "{{date}}",
-                             "sport": "Basketball",
-                             "competitor": [
-                               {{
-                                 "@type": "SportsTeam",
-                                 "@id": "team:{{normalized_team1}}",
-                                 "name": "{{team1}}",
-                                 "athlete": [
-                                   // Key players with stats
-                                 ]
-                               }},
-                               {{
-                                 "@type": "SportsTeam",
-                                 "@id": "team:{{normalized_team2}}",
-                                 "name": "{{team2}}",
-                                 "athlete": [
-                                   // Key players with stats
-                                 ]
-                               }}
-                             ],
-                             "result": "{{final_score}}"
-                           }}
+                        === Team (SportsTeam) ===
+                        {{
+                          "@context": "https://schema.org",
+                          "@type": "SportsTeam",
+                          "@id": "team:los_angeles_lakers",
+                          "name": "Los Angeles Lakers",
+                          "athlete": [
+                            {{
+                              "@id": "player:lebron_james",
+                              "name": "LeBron James"
+                            }},
+                            {{
+                              "@id": "player:anthony_davis",
+                              "name": "Anthony Davis"
+                            }}
+                          ]
+                        }}
 
-                        3. For team information (When asked something about team)(e.g., "Current Lakers roster"):
-                           {{
-                             "@context": "https://schema.org",
-                             "@type": "SportsEvent",
-                             "name": "{{team}} Roster",
-                             "startDate": "{{current_year}}-01-01",
-                             "sport": "Basketball",
-                             "competitor": [
-                               {{
-                                 "@type": "SportsTeam",
-                                 "@id": "team:{{normalized_team}}",
-                                 "name": "{{team}}",
-                                 "athlete": [
-                                   {{"@type": "Person", "@id": "player:{{normalized_player1}}", "name": "Player 1"}},
-                                   {{"@type": "Person", "@id": "player:{{normalized_player2}}", "name": "Player 2"}},
-                                   // More players
-                                 ]
-                               }}
-                             ]
-                           }}
+                        === Match (SportsEvent) ===
+                        {{
+                          "@context": "https://schema.org",
+                          "@type": "SportsEvent",
+                          "@id": "event:2023-05-02:lakers_vs_warriors",
+                          "name": "Lakers vs Warriors",
+                          "startDate": "2023-05-02",
+                          "sport": "Basketball",
+                          "homeTeam": {{
+                            "@id": "team:los_angeles_lakers",
+                            "name": "Los Angeles Lakers"
+                          }},
+                          "awayTeam": {{
+                            "@id": "team:golden_state_warriors",
+                            "name": "Golden State Warriors"
+                          }},
+                          "result": "Lakers won 121-115"
+                        }}
 
                         Rules:
                         - Normalize names: lowercase, replace spaces with underscores, remove special characters
                         - Use current date/year when specific dates aren't mentioned
-                        - For career stats, use debut year or current year
-                        - Include only relevant properties based on query
                         - For statistics, only include: points, rebounds, assists, steals, blocks
-                        - Result property for game outcomes
+                        - Always include "source" field: "source": "Generated from: {{user_input}}"
+                        - Only generate ONE entity per request
+                        - Use realistic statistic values
+                        - For match IDs, ALWAYS sort team names alphabetically after normalization
+                        - Lakers vs Warriors becomes "lakers_vs_warriors" (not "warriors_vs_lakers")
+                        - This ensures same match always has same ID regardless of team order, if they are on the same day of course
                         """
                     },
                     {"role": "user", "content": user_input}
                 ]
             )
-            structured = json.loads(response.choices[0].message.content)
-            return structured
+            return json.loads(response.choices[0].message.content)
 
         except Exception as e:
             print(f"AI generation failed: {str(e)}")
@@ -267,28 +263,38 @@ class BasketballKnowledgeAgent:
             }
 
     def add_identifiers(self, structured_data):
-        """Add consistent identifiers to all entities in the structure"""
-        # Generate event ID
-        event_name = structured_data.get("name", "")
-        event_date = structured_data.get("startDate", datetime.now().isoformat())
-        normalized_event_name = self.normalize_name(event_name)
-        structured_data["@id"] = f"event:{event_date[:10]}:{normalized_event_name}"
+        """Add consistent identifiers to entities"""
+        entity_type = structured_data.get("@type", "")
+        entity_name = structured_data.get("name", "")
 
-        # Process teams
-        for team in structured_data.get("competitor", []):
-            team_name = team.get("name", "")
-            normalized_team_name = self.normalize_name(team_name)
-            team["@id"] = f"team:{normalized_team_name}"
+        if entity_type == "SportsEvent":
+            # Match/Game - ensure consistent team order in ID
+            date = structured_data.get("startDate", datetime.now().strftime("%Y-%m-%d"))
 
-            # Process players
-            for player in team.get("athlete", []):
-                player_name = player.get("name", "")
-                normalized_player_name = self.normalize_name(player_name)
-                player["@id"] = f"player:{normalized_player_name}"
+            # Get team names and normalize
+            home_team = structured_data["homeTeam"].get("name", "unknown")
+            away_team = structured_data["awayTeam"].get("name", "unknown")
+            home_norm = self.normalize_name(home_team)
+            away_norm = self.normalize_name(away_team)
+
+            # Sort teams alphabetically for consistent ID
+            teams_sorted = sorted([home_norm, away_norm])
+            team_part = f"{teams_sorted[0]}_vs_{teams_sorted[1]}"
+
+            structured_data["@id"] = f"event:{date}:{team_part}"
+
+        elif entity_type == "Person":
+            # Player
+            normalized_name = self.normalize_name(entity_name)
+            structured_data["@id"] = f"player:{normalized_name}"
+
+        elif entity_type == "SportsTeam":
+            # Team
+            normalized_name = self.normalize_name(entity_name)
+            structured_data["@id"] = f"team:{normalized_name}"
 
         # Add source information
-        source = structured_data.get("source", "No source provided")
-        structured_data["source"] = f"Generated from: {source}"
+        structured_data["source"] = f"Generated from: {structured_data.get('source', 'User input')}"
 
         return structured_data
 
@@ -305,11 +311,10 @@ class BasketballKnowledgeAgent:
         # Remove consecutive underscores
         normalized = re.sub(r'_+', '_', normalized)
         # Trim underscores from start/end
-        normalized = normalized.strip('_')
-        return normalized
+        return normalized.strip('_')
 
     def store_knowledge(self, structured_data):
-        """Store basketball knowledge in DKG and return UAL"""
+        """Store knowledge in DKG and return UAL"""
         try:
             result = self.dkg.asset.create(structured_data)
             return result["UAL"]
